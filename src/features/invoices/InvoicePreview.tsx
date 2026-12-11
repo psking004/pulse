@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { amountInWords } from '@/lib/amountInWords';
 import { formatDate } from '@/lib/dates';
 import { INDIAN_STATES } from '@/lib/indianStates';
 import { formatMoney } from '@/lib/money';
@@ -63,7 +64,8 @@ export function InvoicePreview({ invoice, profile }: InvoicePreviewProps) {
   const isIntra = invoice.supply_type === 'intra';
   const customer = invoice.customer;
   const businessState = stateName(profile.state_code);
-  const customerState = stateName(customer?.state_code ?? null);
+  const placeOfSupplyCode = invoice.place_of_supply ?? customer?.state_code ?? null;
+  const customerState = stateName(placeOfSupplyCode);
 
   return (
     <article
@@ -116,6 +118,8 @@ export function InvoicePreview({ invoice, profile }: InvoicePreviewProps) {
                 <dd>{customerState}</dd>
               </>
             ) : null}
+            <dt className="text-slate-600">Invoice series</dt>
+            <dd>{invoice.invoice_series}</dd>
           </dl>
         </div>
       </section>
@@ -151,7 +155,7 @@ export function InvoicePreview({ invoice, profile }: InvoicePreviewProps) {
                     <span className="block text-xs text-slate-600">HSN/SAC: {item.hsn_sac}</span>
                   ) : null}
                 </td>
-                <td className={NUMERIC_CELL}>{item.quantity}</td>
+                <td className={NUMERIC_CELL}>{`${item.quantity} ${item.unit}`}</td>
                 <td className={NUMERIC_CELL}>{money(item.unit_price)}</td>
                 <td className={NUMERIC_CELL}>{item.discount_percent}</td>
                 <td className={NUMERIC_CELL}>{money(item.taxable_value)}</td>
@@ -174,7 +178,7 @@ export function InvoicePreview({ invoice, profile }: InvoicePreviewProps) {
         <div className="w-full max-w-xs text-sm">
           <TotalLine label="Subtotal" value={money(invoice.subtotal)} />
           {invoice.discount_total > 0 ? (
-            <TotalLine label="Discount" value={money(invoice.discount_total)} />
+            <TotalLine label="Discount included" value={money(invoice.discount_total)} />
           ) : null}
           {isIntra ? (
             <>
@@ -184,16 +188,45 @@ export function InvoicePreview({ invoice, profile }: InvoicePreviewProps) {
           ) : (
             <TotalLine label="IGST" value={money(invoice.igst_amount)} />
           )}
+          {invoice.round_off !== 0 ? (
+            <TotalLine label="Round off" value={money(invoice.round_off)} />
+          ) : null}
           <TotalLine label="Total" value={money(invoice.total_amount)} strong topBorder />
           <TotalLine label="Amount paid" value={money(invoice.amount_paid)} />
+          {invoice.credited_amount > 0 ? (
+            <TotalLine label="Credit notes" value={money(invoice.credited_amount)} />
+          ) : null}
           <TotalLine label="Balance due" value={money(invoice.balance_due)} emphasis />
         </div>
       </div>
 
+      <section className="mt-8 grid gap-6 border-t border-slate-200 pt-4 text-sm sm:grid-cols-2">
+        <div>
+          <p className={LABEL_CLASS}>Amount in words</p>
+          <p className="mt-1">{amountInWords(invoice.total_amount, currency)}</p>
+        </div>
+        <div className="space-y-2">
+          {profile.bank_details ? (
+            <div>
+              <p className={LABEL_CLASS}>Payment details</p>
+              <p className="mt-1 whitespace-pre-line">{profile.bank_details}</p>
+            </div>
+          ) : null}
+          {profile.upi_id ? <p>UPI: {profile.upi_id}</p> : null}
+        </div>
+      </section>
+
       {invoice.notes ? (
-        <section className="mt-8 border-t border-slate-200 pt-4 text-sm">
+        <section className="mt-6 border-t border-slate-200 pt-4 text-sm">
           <p className={LABEL_CLASS}>Notes</p>
           <p className="mt-1 whitespace-pre-line">{invoice.notes}</p>
+        </section>
+      ) : null}
+
+      {profile.invoice_terms ? (
+        <section className="mt-6 border-t border-slate-200 pt-4 text-xs text-slate-700">
+          <p className={LABEL_CLASS}>Terms</p>
+          <p className="mt-1 whitespace-pre-line">{profile.invoice_terms}</p>
         </section>
       ) : null}
 

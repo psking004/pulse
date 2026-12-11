@@ -17,5 +17,14 @@ export default defineConfig({
   build: {
     sourcemap: false,
     outDir: 'dist',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          charts: ['recharts'],
+          pdf: ['pdf-lib'],
+          supabase: ['@supabase/supabase-js'],
+        },
+      },
+    },
   },
 })

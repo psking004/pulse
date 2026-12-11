@@ -27,6 +27,22 @@ export function formatMoney(amount: number, currency: string): string {
   }
 }
 
+/**
+ * Grouped amount without a symbol, for PDFs whose built-in fonts cannot render ₹.
+ * Example: 1234567.5 -> "12,34,567.50".
+ */
+export function formatAmountPlain(amount: number): string {
+  return new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
+/** Currency label that is safe in a PDF, e.g. "INR 12,34,567.50". */
+export function formatMoneyPdf(amount: number, currency: string): string {
+  return `${currency} ${formatAmountPlain(amount)}`;
+}
+
 /** Parse user-entered amount text. Returns null for empty, non-numeric or negative input. */
 export function parseAmount(input: string): number | null {
   const cleaned = input.trim().replace(/,/g, '');

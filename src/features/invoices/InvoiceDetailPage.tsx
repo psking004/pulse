@@ -4,23 +4,41 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { CreditNoteForm } from '@/features/invoices/CreditNoteForm';
 import { PaymentForm, paymentMethodLabel } from '@/features/payments/PaymentForm';
 import { ReminderPanel } from '@/features/invoices/ReminderPanel';
-import { formatDate, todayISO } from '@/lib/dates';
+import { formatDate, formatDateTime, todayISO } from '@/lib/dates';
 import { daysOverdue, PAYMENT_STATE_LABEL, paymentStateFor } from '@/lib/invoiceStatus';
+import { downloadInvoicePdf } from '@/lib/invoicePdf';
 import { formatMoney } from '@/lib/money';
-import { deleteInvoice, getInvoice, setInvoiceStatus } from '@/services/invoices';
+import { voidCreditNote } from '@/services/creditNotes';
+import { deleteInvoice, getInvoice, listInvoiceAudit, setInvoiceStatus } from '@/services/invoices';
 import { getProfile } from '@/services/profile';
-import type { InvoiceDetail, PaymentState, Profile } from '@/types/domain';
+import type {
+  InvoiceAuditAction,
+  InvoiceAuditEntry,
+  InvoiceDetail,
+  PaymentState,
+  Profile,
+} from '@/types/domain';
 
 interface PageData {
   invoice: InvoiceDetail;
   profile: Profile;
+  audit: InvoiceAuditEntry[];
 }
 
 type BadgeTone = 'success' | 'destructive' | 'warning' | 'outline' | 'secondary';
 
 const NUMERIC_CELL = 'px-3 py-2 text-right tabular-nums';
+
+const AUDIT_ACTION_LABEL: Record<InvoiceAuditAction, string> = {
+  created: 'Created',
+  updated: 'Updated',
+  status_changed: 'Status changed',
+  voided: 'Voided',
+  deleted: 'Deleted',
+};
 
 /** Badge tone for a payment state, using the shared badge variants. */
 function stateBadgeTone(state: PaymentState): BadgeTone {
@@ -50,13 +68,15 @@ function supplyLabel(supplyType: InvoiceDetail['supply_type']): string {
 interface PanelProps {
   title: string;
   children: ReactNode;
+  actions?: ReactNode;
 }
 
-function Panel({ title, children }: PanelProps) {
+function Panel({ title, children, actions }: PanelProps) {
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex flex-row items-center justify-between gap-3">
         <CardTitle>{title}</CardTitle>
+        {actions}
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>
@@ -103,15 +123,17 @@ export function InvoiceDetailPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [showCreditForm, setShowCreditForm] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getInvoice(id), getProfile()])
-      .then(([invoice, profile]) => {
+    Promise.all([getInvoice(id), getProfile(), listInvoiceAudit(id)])
+      .then(([invoice, profile, audit]) => {
         if (!cancelled) {
-          setData({ invoice, profile });
+          setData({ invoice, profile, audit });
           setLoadError(null);
         }
       })
@@ -172,6 +194,32 @@ export function InvoiceDetailPage() {
     }
   }
 
+  async function downloadPdf(): Promise<void> {
+    if (!data) return;
+    setDownloading(true);
+    setActionError(null);
+    try {
+      await downloadInvoicePdf(data.invoice, data.profile);
+    } catch (err: unknown) {
+      setActionError(messageOf(err, 'Could not create the PDF.'));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function voidNote(noteId: string, number: string): Promise<void> {
+    if (!window.confirm(`Void credit note ${number}? The invoice balance will be restored.`)) return;
+    setActionError(null);
+    setActionMessage(null);
+    try {
+      await voidCreditNote(noteId);
+      setActionMessage(`Credit note ${number} voided.`);
+      reload();
+    } catch (err: unknown) {
+      setActionError(messageOf(err, 'Could not void the credit note.'));
+    }
+  }
+
   const backLink = (
     <Link to="/invoices" className="text-sm text-primary hover:underline">
       ← Back to invoices
@@ -200,12 +248,13 @@ export function InvoiceDetailPage() {
     );
   }
 
-  const { invoice, profile } = data;
+  const { invoice, profile, audit } = data;
   const currency = profile.currency;
   const today = todayISO();
   const state = paymentStateFor(invoice, today);
   const isIntra = invoice.supply_type === 'intra';
   const isVoid = invoice.status === 'void';
+  const creditNotes = invoice.credit_notes ?? [];
 
   const actions = (
     <>
@@ -216,6 +265,9 @@ export function InvoiceDetailPage() {
       ) : null}
       <Button asChild variant="outline">
         <Link to={`/invoices/${invoice.id}/print`}>Print / preview</Link>
+      </Button>
+      <Button variant="outline" onClick={() => void downloadPdf()} disabled={downloading}>
+        {downloading ? 'Creating PDF…' : 'Download PDF'}
       </Button>
       {invoice.status === 'draft' ? (
         <Button variant="outline" onClick={markAsSent} disabled={busy}>
@@ -268,7 +320,7 @@ export function InvoiceDetailPage() {
       </div>
 
       <Card className="mb-6">
-        <CardContent className="grid gap-6 p-6 sm:grid-cols-3">
+        <CardContent className="grid gap-6 p-6 sm:grid-cols-4">
           <div className="space-y-1 text-sm">
             <p className="text-muted-foreground">Total</p>
             <p className="text-lg font-medium tabular-nums">{formatMoney(invoice.total_amount, currency)}</p>
@@ -277,7 +329,11 @@ export function InvoiceDetailPage() {
             <p className="text-muted-foreground">Paid</p>
             <p className="text-lg font-medium tabular-nums">{formatMoney(invoice.amount_paid, currency)}</p>
           </div>
-          <div className="space-y-1 sm:text-right">
+          <div className="space-y-1 text-sm">
+            <p className="text-muted-foreground">Credited</p>
+            <p className="text-lg font-medium tabular-nums">{formatMoney(invoice.credited_amount, currency)}</p>
+          </div>
+          <div className="space-y-1 text-sm sm:text-right">
             <p className="text-sm text-muted-foreground">Balance due</p>
             <p className="text-3xl font-semibold tabular-nums">{formatMoney(invoice.balance_due, currency)}</p>
           </div>
@@ -290,13 +346,20 @@ export function InvoiceDetailPage() {
             <dl className="grid gap-4 text-sm sm:grid-cols-2">
               <DetailRow label="Customer">
                 <span className="block">{invoice.customer?.name ?? 'Unknown customer'}</span>
+                {invoice.customer?.gstin ? (
+                  <span className="block text-muted-foreground">GSTIN {invoice.customer.gstin}</span>
+                ) : null}
                 {invoice.customer?.email ? (
                   <span className="block text-muted-foreground">{invoice.customer.email}</span>
                 ) : null}
               </DetailRow>
+              <DetailRow label="Invoice series">{invoice.invoice_series}</DetailRow>
               <DetailRow label="Issue date">{formatDate(invoice.issue_date)}</DetailRow>
               <DetailRow label="Due date">{formatDate(invoice.due_date)}</DetailRow>
               <DetailRow label="Supply type">{supplyLabel(invoice.supply_type)}</DetailRow>
+              <DetailRow label="Place of supply">
+                {invoice.place_of_supply ?? invoice.customer?.state_code ?? 'Not specified'}
+              </DetailRow>
               <div className="space-y-1 sm:col-span-2">
                 <dt className="text-muted-foreground">Notes</dt>
                 <dd className="whitespace-pre-line">{invoice.notes ? invoice.notes : '—'}</dd>
@@ -309,7 +372,7 @@ export function InvoiceDetailPage() {
               <p className="text-sm text-muted-foreground">No line items.</p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[56rem] text-sm">
+                <table className="w-full min-w-[62rem] text-sm">
                   <thead className="border-b text-left text-muted-foreground">
                     <tr>
                       <th scope="col" className="px-3 py-2 font-medium">#</th>
@@ -331,7 +394,7 @@ export function InvoiceDetailPage() {
                         <td className="px-3 py-2 tabular-nums">{item.position}</td>
                         <td className="px-3 py-2">{item.description}</td>
                         <td className="px-3 py-2">{item.hsn_sac ?? '—'}</td>
-                        <td className={NUMERIC_CELL}>{item.quantity}</td>
+                        <td className={NUMERIC_CELL}>{`${item.quantity} ${item.unit}`}</td>
                         <td className={NUMERIC_CELL}>{formatMoney(item.unit_price, currency)}</td>
                         <td className={NUMERIC_CELL}>{item.discount_percent}</td>
                         <td className={NUMERIC_CELL}>{formatMoney(item.taxable_value, currency)}</td>
@@ -346,6 +409,72 @@ export function InvoiceDetailPage() {
               </div>
             )}
           </Panel>
+
+          {invoice.status === 'sent' ? (
+            <Panel
+              title="Credit notes"
+              actions={
+                invoice.balance_due > 0 && !showCreditForm ? (
+                  <Button variant="outline" size="sm" onClick={() => setShowCreditForm(true)}>
+                    Issue credit note
+                  </Button>
+                ) : null
+              }
+            >
+              {showCreditForm ? (
+                <div className="mb-5 rounded-lg border p-4">
+                  <CreditNoteForm
+                    invoiceId={invoice.id}
+                    available={invoice.balance_due}
+                    currency={currency}
+                    onSaved={() => {
+                      setShowCreditForm(false);
+                      setActionMessage('Credit note issued.');
+                      reload();
+                    }}
+                    onCancel={() => setShowCreditForm(false)}
+                  />
+                </div>
+              ) : null}
+              {creditNotes.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No credit notes issued against this invoice.</p>
+              ) : (
+                <ul className="divide-y text-sm">
+                  {creditNotes.map((note) => (
+                    <li key={note.id} className="py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="font-medium">{note.credit_number}</p>
+                          <p className="text-muted-foreground">
+                            {formatDate(note.issue_date)} · {note.reason}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="tabular-nums">{formatMoney(note.total_amount, currency)}</span>
+                          <Badge variant={note.status === 'issued' ? 'warning' : 'secondary'}>
+                            {note.status === 'issued' ? 'Issued' : 'Void'}
+                          </Badge>
+                          {note.status === 'issued' ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void voidNote(note.id, note.credit_number)}
+                            >
+                              Void
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Taxable {formatMoney(note.taxable_value, currency)} · GST {formatMoney(note.gst_amount, currency)}
+                        {note.notes ? ` · ${note.notes}` : ''}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          ) : null}
         </div>
 
         <div className="min-w-0 space-y-6">
@@ -356,8 +485,12 @@ export function InvoiceDetailPage() {
               {isIntra ? <TotalRow label="CGST" value={formatMoney(invoice.cgst_amount, currency)} /> : null}
               {isIntra ? <TotalRow label="SGST" value={formatMoney(invoice.sgst_amount, currency)} /> : null}
               {!isIntra ? <TotalRow label="IGST" value={formatMoney(invoice.igst_amount, currency)} /> : null}
+              {invoice.round_off !== 0 ? (
+                <TotalRow label="Round off" value={formatMoney(invoice.round_off, currency)} />
+              ) : null}
               <TotalRow label="Total" value={formatMoney(invoice.total_amount, currency)} />
               <TotalRow label="Amount paid" value={formatMoney(invoice.amount_paid, currency)} />
+              <TotalRow label="Credit notes" value={formatMoney(invoice.credited_amount, currency)} />
               <TotalRow label="Balance due" value={formatMoney(invoice.balance_due, currency)} strong />
             </dl>
           </Panel>
@@ -387,9 +520,7 @@ export function InvoiceDetailPage() {
                       <span>{formatDate(payment.paid_on)}</span>
                       <span className="tabular-nums">{formatMoney(payment.amount, currency)}</span>
                     </div>
-                    <div className="text-muted-foreground">
-                      Method: {paymentMethodLabel(payment.method)}
-                    </div>
+                    <div className="text-muted-foreground">Method: {paymentMethodLabel(payment.method)}</div>
                     <div className="text-muted-foreground">Reference: {payment.reference ?? '—'}</div>
                   </li>
                 ))}
@@ -407,9 +538,26 @@ export function InvoiceDetailPage() {
               />
             </Panel>
           ) : null}
+
+          <Panel title="History">
+            {audit.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No history recorded yet.</p>
+            ) : (
+              <ol className="space-y-3 text-sm">
+                {audit.map((entry) => (
+                  <li key={entry.id} className="border-l-2 border-border pl-3">
+                    <p className="font-medium">{AUDIT_ACTION_LABEL[entry.action]}</p>
+                    <p className="text-xs text-muted-foreground">{formatDateTime(entry.changed_at)}</p>
+                  </li>
+                ))}
+              </ol>
+            )}
+            <p className="mt-3 text-xs text-muted-foreground">
+              History is append-only and can be read only by your account.
+            </p>
+          </Panel>
         </div>
       </div>
-
     </>
   );
 }

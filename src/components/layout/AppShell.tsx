@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { Header } from '@/components/layout/Header';
 import { Sidebar } from '@/components/layout/Sidebar';
@@ -19,7 +19,15 @@ export function AppShell() {
         <div className="lg:pl-64 flex min-h-screen flex-col">
           <Header onMenuClick={() => setMobileOpen(true)} />
           <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-            <Outlet />
+            <Suspense
+              fallback={
+                <p role="status" className="text-sm text-muted-foreground">
+                  Loading…
+                </p>
+              }
+            >
+              <Outlet />
+            </Suspense>
           </main>
         </div>
       </div>

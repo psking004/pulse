@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Users } from 'lucide-react';
+import { Plus, Search, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { PAGE_SIZE, Pagination } from '@/components/shared/Pagination';
 import { CustomerForm } from '@/features/customers/CustomerForm';
 import { INDIAN_STATES } from '@/lib/indianStates';
 import { deleteCustomer, listCustomers } from '@/services/customers';
@@ -62,6 +63,12 @@ export function CustomersPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [query]);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,6 +137,17 @@ export function CustomersPage() {
     }
   }
 
+  const q = query.trim().toLowerCase();
+  const visible = (customers ?? []).filter((customer) => {
+    if (q === '') return true;
+    return [customer.name, customer.gstin, customer.email, customer.phone, customer.state_code].some((value) =>
+      value?.toLowerCase().includes(q),
+    );
+  });
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
   return (
     <>
       <PageHeader
@@ -197,71 +215,99 @@ export function CustomersPage() {
         </EmptyState>
       ) : customers ? (
         <>
-          <div className="hidden overflow-x-auto rounded-xl border md:block">
-            <table className="w-full text-sm">
-              <thead className="border-b bg-muted/50 text-left text-muted-foreground">
-                <tr>
-                  <th scope="col" className="px-4 py-3 font-medium">Name</th>
-                  <th scope="col" className="px-4 py-3 font-medium">GSTIN</th>
-                  <th scope="col" className="px-4 py-3 font-medium">State</th>
-                  <th scope="col" className="px-4 py-3 font-medium">Email</th>
-                  <th scope="col" className="px-4 py-3 font-medium">Phone</th>
-                  <th scope="col" className="px-4 py-3 text-right font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {customers.map((customer) => (
-                  <tr key={customer.id} className="border-b last:border-0">
-                    <td className="px-4 py-3">
-                      <Link to={`/customers/${customer.id}`} className="font-medium text-primary hover:underline">
-                        {customer.name}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs">{customer.gstin ?? '—'}</td>
-                    <td className="px-4 py-3">{stateName(customer.state_code)}</td>
-                    <td className="px-4 py-3">{customer.email ?? '—'}</td>
-                    <td className="px-4 py-3">{customer.phone ?? '—'}</td>
-                    <td className="px-4 py-3 text-right">
+          <div className="relative mb-4 w-full sm:w-72">
+            <label htmlFor="customer-search" className="sr-only">
+              Search customers
+            </label>
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <input
+              id="customer-search"
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search name, GSTIN, email or phone"
+              className="h-9 w-full rounded-md border border-input bg-card pl-9 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </div>
+
+          {visible.length === 0 ? (
+            <p role="status" className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+              No customers match your search.
+            </p>
+          ) : (
+            <>
+              <div className="hidden overflow-x-auto rounded-xl border md:block">
+                <table className="w-full text-sm">
+                  <thead className="border-b bg-muted/50 text-left text-muted-foreground">
+                    <tr>
+                      <th scope="col" className="px-4 py-3 font-medium">Name</th>
+                      <th scope="col" className="px-4 py-3 font-medium">GSTIN</th>
+                      <th scope="col" className="px-4 py-3 font-medium">State</th>
+                      <th scope="col" className="px-4 py-3 font-medium">Email</th>
+                      <th scope="col" className="px-4 py-3 font-medium">Phone</th>
+                      <th scope="col" className="px-4 py-3 text-right font-medium">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageRows.map((customer) => (
+                      <tr key={customer.id} className="border-b last:border-0">
+                        <td className="px-4 py-3">
+                          <Link to={`/customers/${customer.id}`} className="font-medium text-primary hover:underline">
+                            {customer.name}
+                          </Link>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs">{customer.gstin ?? '—'}</td>
+                        <td className="px-4 py-3">{stateName(customer.state_code)}</td>
+                        <td className="px-4 py-3">{customer.email ?? '—'}</td>
+                        <td className="px-4 py-3">{customer.phone ?? '—'}</td>
+                        <td className="px-4 py-3 text-right">
+                          <RowActions
+                            customer={customer}
+                            busy={deletingId === customer.id}
+                            onEdit={(c) => startEdit(c)}
+                            onDelete={(c) => void handleDelete(c)}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <ul className="space-y-3 md:hidden">
+                {pageRows.map((customer) => (
+                  <li key={customer.id} className="space-y-2 rounded-xl border bg-card p-4">
+                    <Link to={`/customers/${customer.id}`} className="font-medium text-primary hover:underline">
+                      {customer.name}
+                    </Link>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+                      <dt className="text-muted-foreground">GSTIN</dt>
+                      <dd className="font-mono text-xs">{customer.gstin ?? '—'}</dd>
+                      <dt className="text-muted-foreground">State</dt>
+                      <dd>{stateName(customer.state_code)}</dd>
+                      <dt className="text-muted-foreground">Email</dt>
+                      <dd className="break-all">{customer.email ?? '—'}</dd>
+                      <dt className="text-muted-foreground">Phone</dt>
+                      <dd>{customer.phone ?? '—'}</dd>
+                    </dl>
+                    <div className="flex justify-end pt-1">
                       <RowActions
                         customer={customer}
                         busy={deletingId === customer.id}
                         onEdit={(c) => startEdit(c)}
                         onDelete={(c) => void handleDelete(c)}
                       />
-                    </td>
-                  </tr>
+                    </div>
+                  </li>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </ul>
 
-          <ul className="space-y-3 md:hidden">
-            {customers.map((customer) => (
-              <li key={customer.id} className="space-y-2 rounded-xl border bg-card p-4">
-                <Link to={`/customers/${customer.id}`} className="font-medium text-primary hover:underline">
-                  {customer.name}
-                </Link>
-                <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-                  <dt className="text-muted-foreground">GSTIN</dt>
-                  <dd className="font-mono text-xs">{customer.gstin ?? '—'}</dd>
-                  <dt className="text-muted-foreground">State</dt>
-                  <dd>{stateName(customer.state_code)}</dd>
-                  <dt className="text-muted-foreground">Email</dt>
-                  <dd className="break-all">{customer.email ?? '—'}</dd>
-                  <dt className="text-muted-foreground">Phone</dt>
-                  <dd>{customer.phone ?? '—'}</dd>
-                </dl>
-                <div className="flex justify-end pt-1">
-                  <RowActions
-                    customer={customer}
-                    busy={deletingId === customer.id}
-                    onEdit={(c) => startEdit(c)}
-                    onDelete={(c) => void handleDelete(c)}
-                  />
-                </div>
-              </li>
-            ))}
-          </ul>
+              <Pagination page={currentPage} total={visible.length} onPageChange={setPage} itemLabel="customers" />
+            </>
+          )}
         </>
       ) : null}
     </>

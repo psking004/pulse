@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { PAGE_SIZE, Pagination } from '@/components/shared/Pagination';
 import { ExpenseForm, PAYMENT_METHOD_OPTIONS } from '@/features/expenses/ExpenseForm';
 import { deleteExpense, listExpenses, markExpensePaid } from '@/services/expenses';
 import { getProfile } from '@/services/profile';
@@ -253,6 +254,11 @@ export function ExpensesPage() {
   const [categoryFilter, setCategoryFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter, categoryFilter, fromDate, toDate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -326,6 +332,9 @@ export function ExpensesPage() {
 
   const hasFilters =
     search !== '' || statusFilter !== 'all' || categoryFilter !== '' || fromDate !== '' || toDate !== '';
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   function clearFilters() {
     setSearch('');
@@ -591,7 +600,7 @@ export function ExpensesPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((e) => (
+                  {pageRows.map((e) => (
                     <Fragment key={e.id}>
                       <tr className="border-t">
                         <td className={cn('px-4 py-3', rowAccent(statusOf(e, today)))}>
@@ -637,7 +646,7 @@ export function ExpensesPage() {
             </div>
 
             <div className="space-y-3 md:hidden">
-              {filtered.map((e) => (
+              {pageRows.map((e) => (
                 <div key={e.id} className={cn('rounded-xl border bg-card p-4', rowAccent(statusOf(e, today)))}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
@@ -679,6 +688,8 @@ export function ExpensesPage() {
                 </div>
               ))}
             </div>
+
+            <Pagination page={currentPage} total={filtered.length} onPageChange={setPage} itemLabel="expenses" />
           </>
         )}
       </>

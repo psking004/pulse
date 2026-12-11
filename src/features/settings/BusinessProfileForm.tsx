@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { isISODate } from '@/lib/dates';
+import { validateGstin } from '@/lib/gstin';
 import { INDIAN_STATES } from '@/lib/indianStates';
 import { updateProfile } from '@/services/profile';
 import type { Profile } from '@/types/domain';
@@ -19,9 +20,9 @@ const TEXTAREA_CLASS =
 
 const GST_RATE_OPTIONS = [0, 5, 12, 18, 28];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const GSTIN_RE = /^[0-9A-Z]{15}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const WHOLE_NUMBER_RE = /^\d+$/;
+const INVOICE_PREFIX_RE = /^[A-Za-z0-9/_-]{1,12}$/;
 
 interface FormValues {
   businessName: string;
@@ -39,6 +40,12 @@ interface FormValues {
   startingCashDate: string;
   currency: string;
   paymentTermsDays: string;
+  invoicePrefix: string;
+  invoiceStartNumber: string;
+  roundInvoiceTotals: boolean;
+  bankDetails: string;
+  upiId: string;
+  invoiceTerms: string;
 }
 
 type BuildResult = { ok: true; patch: ProfilePatch } | { ok: false; message: string };
@@ -60,6 +67,12 @@ function initialValues(p: Profile): FormValues {
     startingCashDate: p.starting_cash_date,
     currency: p.currency,
     paymentTermsDays: String(p.default_payment_terms_days),
+    invoicePrefix: p.invoice_prefix,
+    invoiceStartNumber: String(p.invoice_start_number),
+    roundInvoiceTotals: p.round_invoice_totals,
+    bankDetails: p.bank_details ?? '',
+    upiId: p.upi_id ?? '',
+    invoiceTerms: p.invoice_terms ?? '',
   };
 }
 
@@ -80,8 +93,27 @@ function buildPatch(v: FormValues): BuildResult {
   }
 
   const gstin = v.gstin.trim().toUpperCase();
-  if (gstin !== '' && !GSTIN_RE.test(gstin)) {
-    return { ok: false, message: 'GSTIN must be exactly 15 letters or digits.' };
+  const gstinError = validateGstin(gstin);
+  if (gstinError) {
+    return { ok: false, message: gstinError };
+  }
+  if (gstin !== '' && v.stateCode.trim() === '') {
+    return { ok: false, message: 'Choose your state so the GSTIN and supply type are consistent.' };
+  }
+
+  const invoicePrefix = v.invoicePrefix.trim();
+  if (!INVOICE_PREFIX_RE.test(invoicePrefix)) {
+    return {
+      ok: false,
+      message: 'Invoice series can use letters, numbers, slash, underscore and hyphen (1 to 12 characters).',
+    };
+  }
+  const startNumberText = v.invoiceStartNumber.trim();
+  if (!WHOLE_NUMBER_RE.test(startNumberText) || Number(startNumberText) < 1) {
+    return { ok: false, message: 'Starting invoice number must be a whole number of 1 or more.' };
+  }
+  if (Number(startNumberText) > 999999999) {
+    return { ok: false, message: 'Starting invoice number is too large.' };
   }
 
   const rate = Number(v.gstRate);
@@ -127,6 +159,12 @@ function buildPatch(v: FormValues): BuildResult {
       starting_cash_balance: cash,
       starting_cash_date: v.startingCashDate,
       default_payment_terms_days: Number(terms),
+      invoice_prefix: invoicePrefix,
+      invoice_start_number: Number(startNumberText),
+      round_invoice_totals: v.roundInvoiceTotals,
+      bank_details: emptyToNull(v.bankDetails),
+      upi_id: emptyToNull(v.upiId),
+      invoice_terms: emptyToNull(v.invoiceTerms),
     },
   };
 }
@@ -386,6 +424,74 @@ export function BusinessProfileForm({ profile, onSaved }: BusinessProfileFormPro
               onChange={(e) => setField('paymentTermsDays', e.target.value)}
             />
           </Field>
+          <Field id="bp-invoice-prefix" label="Invoice series / prefix">
+            <input
+              id="bp-invoice-prefix"
+              type="text"
+              maxLength={12}
+              className={INPUT_CLASS}
+              value={values.invoicePrefix}
+              onChange={(e) => setField('invoicePrefix', e.target.value)}
+              aria-describedby="bp-invoice-prefix-help"
+            />
+            <p id="bp-invoice-prefix-help" className="text-xs text-muted-foreground">
+              New invoices are numbered prefix plus a zero-padded sequence.
+            </p>
+          </Field>
+          <Field id="bp-invoice-start" label="Next invoice number">
+            <input
+              id="bp-invoice-start"
+              type="number"
+              min={1}
+              step={1}
+              className={INPUT_CLASS}
+              value={values.invoiceStartNumber}
+              onChange={(e) => setField('invoiceStartNumber', e.target.value)}
+            />
+          </Field>
+          <div className="flex items-center gap-2 sm:col-span-2">
+            <input
+              id="bp-round-totals"
+              type="checkbox"
+              className="h-4 w-4 rounded border-input accent-primary"
+              checked={values.roundInvoiceTotals}
+              onChange={(e) => setField('roundInvoiceTotals', e.target.checked)}
+            />
+            <label htmlFor="bp-round-totals" className="text-sm font-medium">
+              Round invoice totals to the nearest rupee and show a round-off line
+            </label>
+          </div>
+          <div className="sm:col-span-2">
+            <Field id="bp-bank-details" label="Bank / payment details (printed on invoices)">
+              <textarea
+                id="bp-bank-details"
+                rows={3}
+                className={TEXTAREA_CLASS}
+                value={values.bankDetails}
+                onChange={(e) => setField('bankDetails', e.target.value)}
+              />
+            </Field>
+          </div>
+          <Field id="bp-upi" label="UPI ID (optional)">
+            <input
+              id="bp-upi"
+              type="text"
+              className={INPUT_CLASS}
+              value={values.upiId}
+              onChange={(e) => setField('upiId', e.target.value)}
+            />
+          </Field>
+          <div className="sm:col-span-2">
+            <Field id="bp-terms" label="Invoice terms (optional)">
+              <textarea
+                id="bp-terms"
+                rows={3}
+                className={TEXTAREA_CLASS}
+                value={values.invoiceTerms}
+                onChange={(e) => setField('invoiceTerms', e.target.value)}
+              />
+            </Field>
+          </div>
         </div>
       </section>
 

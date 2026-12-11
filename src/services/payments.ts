@@ -24,11 +24,20 @@ export async function listPayments(): Promise<PaymentWithInvoice[]> {
   return (data ?? []) as PaymentWithInvoice[];
 }
 
-/** amount_paid on the invoice is maintained by a DB trigger, so it is never written here. */
-export async function createPayment(input: PaymentInput): Promise<void> {
+/**
+ * Record a payment. amount_paid is maintained by a database trigger. The
+ * idempotency key makes a repeated form submission return success instead of
+ * recording the same receipt twice.
+ */
+export async function createPayment(input: PaymentInput, idempotencyKey: string): Promise<void> {
   const uid = await currentUserId();
-  const { error } = await requireClient().from('payments').insert({ ...input, user_id: uid });
-  if (error) throw toServiceError(error);
+  const { error } = await requireClient()
+    .from('payments')
+    .insert({ ...input, user_id: uid, idempotency_key: idempotencyKey });
+  if (error) {
+    if (error.code === '23505') return;
+    throw toServiceError(error);
+  }
 }
 
 export async function updatePayment(id: string, input: PaymentInput): Promise<void> {

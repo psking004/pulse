@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { addDays, isISODate, todayISO } from '@/lib/dates';
+import { INDIAN_STATES } from '@/lib/indianStates';
 import { formatMoney, parseAmount } from '@/lib/money';
 import {
   calculateInvoice,
@@ -11,6 +12,7 @@ import {
   isSupplyTypeAmbiguous,
   nextInvoiceNumber,
   supplyTypeFor,
+  UNIT_OPTIONS,
   type LineInput,
 } from '@/lib/gst';
 import { listCustomers } from '@/services/customers';
@@ -39,6 +41,7 @@ interface LineRow {
   key: number;
   description: string;
   hsn: string;
+  unit: string;
   quantity: string;
   rate: string;
   discount: string;
@@ -49,10 +52,12 @@ interface LineRow {
 interface FormState {
   customerId: string;
   invoiceNumber: string;
+  invoiceSeries: string;
   status: EditableStatus;
   issueDate: string;
   dueDate: string;
   supplyType: SupplyType;
+  placeOfSupply: string;
   notes: string;
   lines: LineRow[];
 }
@@ -80,6 +85,7 @@ function newLine(): LineRow {
     key: nextLineKey(),
     description: '',
     hsn: '',
+    unit: 'NOS',
     quantity: '1',
     rate: '',
     discount: '0',
@@ -114,24 +120,26 @@ function parseRow(row: LineRow): LineInput | null {
 }
 
 /** Totals over the rows that currently parse; invalid rows are left out until fixed. */
-function computeTotals(lines: LineRow[], supplyType: SupplyType) {
+function computeTotals(lines: LineRow[], supplyType: SupplyType, roundTotals: boolean) {
   const inputs: LineInput[] = [];
   for (const row of lines) {
     const input = parseRow(row);
     if (input) inputs.push(input);
   }
-  return calculateInvoice(inputs, supplyType).totals;
+  return calculateInvoice(inputs, supplyType, roundTotals).totals;
 }
 
 function newForm(profile: Profile, numbers: string[]): FormState {
   const issueDate = todayISO();
   return {
     customerId: '',
-    invoiceNumber: nextInvoiceNumber(numbers),
+    invoiceNumber: nextInvoiceNumber(numbers, profile.invoice_prefix, profile.invoice_start_number),
+    invoiceSeries: profile.invoice_prefix,
     status: 'draft',
     issueDate,
     dueDate: addDays(issueDate, profile.default_payment_terms_days),
     supplyType: supplyTypeFor(profile.state_code, null),
+    placeOfSupply: '',
     notes: '',
     lines: [newLine()],
   };
@@ -144,6 +152,7 @@ function formFromInvoice(invoice: InvoiceDetail): FormState {
       key: nextLineKey(),
       description: item.description,
       hsn: item.hsn_sac ?? '',
+      unit: item.unit,
       quantity: String(item.quantity),
       rate: String(item.unit_price),
       discount: String(item.discount_percent),
@@ -153,10 +162,12 @@ function formFromInvoice(invoice: InvoiceDetail): FormState {
   return {
     customerId: invoice.customer_id,
     invoiceNumber: invoice.invoice_number,
+    invoiceSeries: invoice.invoice_series,
     status: invoice.status === 'sent' ? 'sent' : 'draft',
     issueDate: invoice.issue_date,
     dueDate: invoice.due_date,
     supplyType: invoice.supply_type,
+    placeOfSupply: invoice.place_of_supply ?? invoice.customer?.state_code ?? '',
     notes: invoice.notes ?? '',
     lines: lines.length > 0 ? lines : [newLine()],
   };
@@ -170,14 +181,22 @@ function buildPayload(form: FormState, data: LoadedData): BuildResult {
 
   const invoiceNumber = form.invoiceNumber.trim();
   if (invoiceNumber === '') return fail('Enter an invoice number.');
-  const ownNumber = data.invoice?.invoice_number;
-  if (data.numbers.some((n) => n === invoiceNumber && n !== ownNumber)) {
+  const ownNumber = data.invoice?.invoice_number?.toLowerCase();
+  if (data.numbers.some((n) => n.toLowerCase() === invoiceNumber.toLowerCase() && n.toLowerCase() !== ownNumber)) {
     return fail(`Invoice number ${invoiceNumber} is already in use. Choose another.`);
   }
 
+  if (form.invoiceSeries.trim() === '') return fail('Enter an invoice series, e.g. INV-.');
+  if (!/^[A-Za-z0-9/_-]{1,12}$/.test(form.invoiceSeries.trim())) {
+    return fail('Invoice series can use letters, numbers, slash, underscore and hyphen (up to 12 characters).');
+  }
   if (!isISODate(form.issueDate)) return fail('Enter a valid issue date.');
   if (!isISODate(form.dueDate)) return fail('Enter a valid due date.');
   if (form.dueDate < form.issueDate) return fail('Due date cannot be before the issue date.');
+  const placeOfSupply = form.placeOfSupply.trim();
+  if (placeOfSupply !== '' && !/^[0-9]{2}$/.test(placeOfSupply)) {
+    return fail('Choose a valid place of supply.');
+  }
 
   const inputs: LineInput[] = [];
   for (let i = 0; i < form.lines.length; i += 1) {
@@ -191,47 +210,37 @@ function buildPayload(form: FormState, data: LoadedData): BuildResult {
     inputs.push(input);
   }
 
-  const { lines: results, totals } = calculateInvoice(inputs, form.supplyType);
-
   const items: InvoiceItemInput[] = [];
   for (let i = 0; i < form.lines.length; i += 1) {
     const row = form.lines[i];
     const input = inputs[i];
-    const result = results[i];
-    if (!row || !input || !result) return fail(`Line ${i + 1} could not be calculated.`);
+    if (!row || !input) return fail(`Line ${i + 1} could not be calculated.`);
     items.push({
       position: i,
       description: row.description.trim(),
       hsn_sac: row.hsn.trim() || null,
+      unit: row.unit.trim() || 'NOS',
       quantity: input.quantity,
       unit_price: input.unit_price,
       discount_percent: input.discount_percent,
       gst_applicable: input.gst_applicable,
       gst_rate: input.gst_rate,
-      discount_amount: result.discount_amount,
-      taxable_value: result.taxable_value,
-      cgst_amount: result.cgst_amount,
-      sgst_amount: result.sgst_amount,
-      igst_amount: result.igst_amount,
-      line_total: result.line_total,
     });
   }
 
   const header: InvoiceHeaderInput = {
     customer_id: form.customerId,
     invoice_number: invoiceNumber,
+    invoice_series: form.invoiceSeries.trim(),
     status: form.status,
     supply_type: form.supplyType,
+    place_of_supply: placeOfSupply || null,
     issue_date: form.issueDate,
     due_date: form.dueDate,
-    subtotal: totals.subtotal,
-    discount_total: totals.discount_total,
-    cgst_amount: totals.cgst_amount,
-    sgst_amount: totals.sgst_amount,
-    igst_amount: totals.igst_amount,
-    gst_amount: totals.gst_amount,
     notes: form.notes.trim() || null,
   };
+  // Totals are derived by the database from the lines; the form preview uses the
+  // same calculation so the numbers on screen already match the saved invoice.
   return { ok: true, header, items };
 }
 
@@ -301,7 +310,19 @@ export function InvoiceFormPage() {
     const customer = data.customers.find((c) => c.id === customerId) ?? null;
     setForm((prev) => {
       if (!prev) return prev;
-      if (isEdit || !customer) return { ...prev, customerId };
+      if (!customer) return { ...prev, customerId };
+      const detectedSupply = supplyTypeFor(profile.state_code, customer.state_code);
+      if (isEdit) {
+        // Changing the customer on an existing invoice must realign the tax split,
+        // otherwise a previously intra-state invoice keeps CGST/SGST for an
+        // inter-state buyer. The user can still override the select afterwards.
+        return {
+          ...prev,
+          customerId,
+          supplyType: detectedSupply,
+          placeOfSupply: customer.state_code ?? prev.placeOfSupply,
+        };
+      }
       const dueDate = isISODate(prev.issueDate)
         ? addDays(prev.issueDate, termsDaysFor(customer, profile))
         : prev.dueDate;
@@ -309,7 +330,23 @@ export function InvoiceFormPage() {
         ...prev,
         customerId,
         dueDate,
-        supplyType: supplyTypeFor(profile.state_code, customer.state_code),
+        supplyType: detectedSupply,
+        placeOfSupply: customer.state_code ?? '',
+      };
+    });
+  }
+
+  function handleSeriesChange(value: string): void {
+    setForm((prev) => {
+      if (!prev) return prev;
+      if (isEdit) return { ...prev, invoiceSeries: value };
+      const numbers = data?.numbers ?? [];
+      return {
+        ...prev,
+        invoiceSeries: value,
+        invoiceNumber: value.trim() === ''
+          ? prev.invoiceNumber
+          : nextInvoiceNumber(numbers, value.trim(), data?.profile.invoice_start_number ?? 1),
       };
     });
   }
@@ -404,7 +441,7 @@ export function InvoiceFormPage() {
   const detected: SupplyType | null = selectedCustomer
     ? supplyTypeFor(profile.state_code, selectedCustomer.state_code)
     : null;
-  const totals = computeTotals(form.lines, form.supplyType);
+  const totals = computeTotals(form.lines, form.supplyType, profile.round_invoice_totals);
   const money = (value: number): string => formatMoney(value, profile.currency);
   const cancelTo = isEdit ? `/invoices/${editingId}` : '/invoices';
   const numericInputClass = `${INPUT_CLASS} text-right tabular-nums`;
@@ -441,6 +478,21 @@ export function InvoiceFormPage() {
                 </div>
 
                 <div>
+                  <label htmlFor="invoice-series" className={LABEL_CLASS}>
+                    Invoice series
+                  </label>
+                  <input
+                    id="invoice-series"
+                    type="text"
+                    required
+                    maxLength={12}
+                    className={INPUT_CLASS}
+                    value={form.invoiceSeries}
+                    onChange={(e) => handleSeriesChange(e.target.value)}
+                  />
+                </div>
+
+                <div>
                   <label htmlFor="invoice-number" className={LABEL_CLASS}>
                     Invoice number
                   </label>
@@ -448,6 +500,7 @@ export function InvoiceFormPage() {
                     id="invoice-number"
                     type="text"
                     required
+                    maxLength={60}
                     className={INPUT_CLASS}
                     value={form.invoiceNumber}
                     onChange={(e) => setField('invoiceNumber', e.target.value)}
@@ -464,9 +517,16 @@ export function InvoiceFormPage() {
                     value={form.status}
                     onChange={(e) => setField('status', e.target.value === 'sent' ? 'sent' : 'draft')}
                   >
-                    <option value="draft">Draft</option>
+                    <option value="draft" disabled={isEdit && data?.invoice?.status === 'sent'}>
+                      Draft
+                    </option>
                     <option value="sent">Sent</option>
                   </select>
+                  {isEdit && data?.invoice?.status === 'sent' ? (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      A sent invoice cannot be changed back to draft.
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="grid grid-cols-2 gap-4 md:col-span-2">
@@ -544,6 +604,24 @@ export function InvoiceFormPage() {
                         <option value="inter">Inter-state (IGST)</option>
                       </select>
                     </div>
+                    <div className="w-full max-w-sm">
+                      <label htmlFor="invoice-place-of-supply" className={LABEL_CLASS}>
+                        Place of supply
+                      </label>
+                      <select
+                        id="invoice-place-of-supply"
+                        className={INPUT_CLASS}
+                        value={form.placeOfSupply}
+                        onChange={(e) => setField('placeOfSupply', e.target.value)}
+                      >
+                        <option value="">Not specified</option>
+                        {INDIAN_STATES.map((state) => (
+                          <option key={state.code} value={state.code}>
+                            {`${state.name} (${state.code})`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
               </CardContent>
@@ -554,17 +632,23 @@ export function InvoiceFormPage() {
                 <CardTitle>Line items</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
+                <datalist id="invoice-unit-options">
+                  {UNIT_OPTIONS.map((unit) => (
+                    <option key={unit} value={unit} />
+                  ))}
+                </datalist>
                 <div
                   aria-hidden="true"
                   className="hidden text-xs font-medium uppercase tracking-wide text-muted-foreground md:grid md:grid-cols-12 md:gap-3"
                 >
                   <span className="md:col-span-3">Description</span>
                   <span className="md:col-span-2">HSN/SAC</span>
+                  <span className="md:col-span-1">Unit</span>
                   <span className="text-right md:col-span-1">Qty</span>
                   <span className="text-right md:col-span-1">Rate</span>
                   <span className="text-right md:col-span-1">Disc %</span>
-                  <span className="md:col-span-2">GST</span>
-                  <span className="md:col-span-1">GST rate</span>
+                  <span className="md:col-span-1">GST</span>
+                  <span className="md:col-span-1">Rate</span>
                   <span className="md:col-span-1" />
                 </div>
                 {form.lines.map((row, index) => {
@@ -598,6 +682,20 @@ export function InvoiceFormPage() {
                           className={INPUT_CLASS}
                           value={row.hsn}
                           onChange={(e) => updateLine(row.key, { hsn: e.target.value })}
+                        />
+                      </div>
+                      <div className="md:col-span-1">
+                        <label htmlFor={`${p}-unit`} className={`${LABEL_CLASS} md:sr-only`}>
+                          Unit
+                        </label>
+                        <input
+                          id={`${p}-unit`}
+                          type="text"
+                          list="invoice-unit-options"
+                          maxLength={12}
+                          className={INPUT_CLASS}
+                          value={row.unit}
+                          onChange={(e) => updateLine(row.key, { unit: e.target.value.toUpperCase() })}
                         />
                       </div>
                       <div className="md:col-span-1">
@@ -639,7 +737,7 @@ export function InvoiceFormPage() {
                           onChange={(e) => updateLine(row.key, { discount: e.target.value })}
                         />
                       </div>
-                      <div className="flex h-9 items-center gap-2 md:col-span-2">
+                      <div className="flex h-9 items-center gap-2 md:col-span-1">
                         <input
                           id={`${p}-gst-applicable`}
                           type="checkbox"
@@ -647,7 +745,7 @@ export function InvoiceFormPage() {
                           checked={row.gstApplicable}
                           onChange={(e) => updateLine(row.key, { gstApplicable: e.target.checked })}
                         />
-                        <label htmlFor={`${p}-gst-applicable`} className="text-sm">
+                        <label htmlFor={`${p}-gst-applicable`} className="text-sm md:sr-only">
                           GST applicable
                         </label>
                       </div>
@@ -715,6 +813,12 @@ export function InvoiceFormPage() {
                       <dd className="text-right tabular-nums">{money(totals.igst_amount)}</dd>
                     </>
                   )}
+                  {totals.round_off !== 0 ? (
+                    <>
+                      <dt className="text-muted-foreground">Round off</dt>
+                      <dd className="text-right tabular-nums">{money(totals.round_off)}</dd>
+                    </>
+                  ) : null}
                   <div className="col-span-2 mt-1 grid grid-cols-2 gap-x-4 border-t pt-3 text-base">
                     <dt className="font-semibold">Total</dt>
                     <dd className="text-right font-semibold tabular-nums">{money(totals.total_amount)}</dd>

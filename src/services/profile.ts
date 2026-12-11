@@ -1,9 +1,13 @@
 import type { Profile } from '@/types/domain';
 import { currentUserId, requireClient, toServiceError } from '@/services/client';
 
-/** Fetch the signed-in user's business profile. */
+/**
+ * Fetch the signed-in user's business profile. The RPC creates a missing profile
+ * for the caller, which repairs accounts made before the signup trigger existed.
+ */
 export async function getProfile(): Promise<Profile> {
-  const { data, error } = await requireClient().from('profiles').select('*').single();
+  const client = requireClient();
+  const { data, error } = await client.rpc('pulse_ensure_profile');
   if (error) throw toServiceError(error);
   return data as Profile;
 }

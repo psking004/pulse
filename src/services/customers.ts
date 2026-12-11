@@ -3,7 +3,17 @@ import { currentUserId, requireClient, toServiceError } from '@/services/client'
 
 export type CustomerInput = Pick<
   Customer,
-  'name' | 'email' | 'phone' | 'billing_address' | 'tax_number' | 'gstin' | 'state_code' | 'payment_terms_days' | 'notes'
+  | 'name'
+  | 'email'
+  | 'phone'
+  | 'billing_address'
+  | 'shipping_address'
+  | 'registration_type'
+  | 'tax_number'
+  | 'gstin'
+  | 'state_code'
+  | 'payment_terms_days'
+  | 'notes'
 >;
 
 /** All customers of the signed-in user, ordered by name. */

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { PAGE_SIZE, Pagination } from '@/components/shared/Pagination';
 import { PAYMENT_METHOD_OPTIONS, PaymentForm, paymentMethodLabel } from '@/features/payments/PaymentForm';
 import { formatDate, todayISO } from '@/lib/dates';
 import { formatMoney, round2 } from '@/lib/money';
@@ -66,6 +67,11 @@ export function PaymentsPage() {
   const [methodFilter, setMethodFilter] = useState<MethodFilter>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, methodFilter, fromDate, toDate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -210,6 +216,9 @@ export function PaymentsPage() {
   });
 
   const isFiltered = query !== '' || methodFilter !== 'all' || fromDate !== '' || toDate !== '';
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   const emptyDescription =
     invoices.length === 0
@@ -355,7 +364,7 @@ export function PaymentsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.map((payment) => {
+                    {pageRows.map((payment) => {
                       const amountText = formatMoney(payment.amount, currency);
                       const dateText = formatDate(payment.paid_on);
                       return (
@@ -400,7 +409,7 @@ export function PaymentsPage() {
               </div>
 
               <ul className="space-y-3 md:hidden">
-                {filtered.map((payment) => {
+                {pageRows.map((payment) => {
                   const amountText = formatMoney(payment.amount, currency);
                   const dateText = formatDate(payment.paid_on);
                   return (
@@ -441,6 +450,8 @@ export function PaymentsPage() {
                   );
                 })}
               </ul>
+
+              <Pagination page={currentPage} total={filtered.length} onPageChange={setPage} itemLabel="payments" />
             </>
           )}
         </>

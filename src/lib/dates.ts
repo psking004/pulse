@@ -50,6 +50,21 @@ export function formatDate(iso: string): string {
   return DISPLAY_FORMAT.format(parseISODate(iso));
 }
 
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+/** Display a timestamptz string in the local timezone. */
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return DATE_TIME_FORMAT.format(date);
+}
+
 /** True for a well-formed 'YYYY-MM-DD' string that is a real calendar date. */
 export function isISODate(s: string): boolean {
   if (!ISO_RE.test(s)) return false;

@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { PageHeader } from '@/components/shared/PageHeader';
+import { PAGE_SIZE, Pagination } from '@/components/shared/Pagination';
 import { formatDate, todayISO } from '@/lib/dates';
 import { daysOverdue, PAYMENT_STATE_LABEL, paymentStateFor } from '@/lib/invoiceStatus';
 import { formatMoney } from '@/lib/money';
@@ -97,6 +98,11 @@ export function InvoicesPage() {
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [query, statusFilter]);
 
   useEffect(() => {
     let cancelled = false;
@@ -212,6 +218,9 @@ export function InvoicesPage() {
     );
   });
   const filtersActive = q !== '' || statusFilter !== 'all';
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   return (
     <>
@@ -298,7 +307,7 @@ export function InvoicesPage() {
                 </tr>
               </thead>
               <tbody>
-                {visible.map(({ invoice, state }) => (
+                {pageRows.map(({ invoice, state }) => (
                   <tr key={invoice.id} className="border-b last:border-0 hover:bg-muted/50">
                     <td className="px-4 py-3">
                       <Link to={`/invoices/${invoice.id}`} className="font-medium text-primary hover:underline">
@@ -326,7 +335,7 @@ export function InvoicesPage() {
           </div>
 
           <ul className="space-y-3 md:hidden">
-            {visible.map(({ invoice, state }) => (
+            {pageRows.map(({ invoice, state }) => (
               <li key={invoice.id} className="space-y-3 rounded-xl border bg-card p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -350,6 +359,13 @@ export function InvoicesPage() {
               </li>
             ))}
           </ul>
+
+          <Pagination
+            page={currentPage}
+            total={visible.length}
+            onPageChange={setPage}
+            itemLabel="invoices"
+          />
         </>
       )}
     </>

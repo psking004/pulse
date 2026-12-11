@@ -48,6 +48,11 @@ function isPaymentMethod(value: string): value is PaymentMethod {
   return PAYMENT_METHOD_OPTIONS.some((option) => option.value === value);
 }
 
+function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `pay-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export function PaymentForm({
   invoiceId,
   invoiceOptions,
@@ -59,6 +64,10 @@ export function PaymentForm({
 }: PaymentFormProps) {
   const uid = useId();
   const showInvoiceSelect = invoiceId === null && invoiceOptions !== undefined;
+  // Kept for one submission attempt. A double click or retried request reuses the
+  // same key, so the database records the receipt only once. After a successful
+  // save it is rotated so the next payment is a new record.
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(newIdempotencyKey);
 
   const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
   const [amount, setAmount] = useState(existing ? String(existing.amount) : '');
@@ -115,7 +124,9 @@ export function PaymentForm({
       if (existing) {
         await updatePayment(existing.id, input);
       } else {
-        await createPayment(input);
+        await createPayment(input, idempotencyKey);
+        setIdempotencyKey(newIdempotencyKey());
+        setAmount('');
       }
       onSaved();
     } catch (err: unknown) {

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  BarChart3,
   CreditCard,
   FileText,
   LayoutDashboard,
@@ -38,6 +39,7 @@ const navGroups: NavGroup[] = [
     items: [
       { label: 'Invoices', to: '/invoices', icon: FileText },
       { label: 'Payments', to: '/payments', icon: CreditCard },
+      { label: 'GST reports', to: '/reports', icon: BarChart3 },
     ],
   },
   {

@@ -3,50 +3,74 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { AuthLayout } from '@/features/auth/AuthLayout';
 import { useAuth } from '@/features/auth/AuthProvider';
+import { authErrorMessage } from '@/features/auth/authErrors';
 
 const inputClass =
   'h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
-const GENERIC_SIGNUP_ERROR = 'Could not create your account. Please try again.';
-
 export function SignupPage() {
-  const { signUp } = useAuth();
+  const { signUp, resendConfirmation } = useAuth();
   const navigate = useNavigate();
   const nameId = useId();
   const emailId = useId();
   const passwordId = useId();
   const passwordHintId = useId();
   const confirmId = useId();
+  const [email, setEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendStatus, setResendStatus] = useState<string | null>(null);
   const [confirmationSent, setConfirmationSent] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const fullName = String(formData.get('fullName') ?? '').trim();
-    const email = String(formData.get('email') ?? '').trim();
+    const nextEmail = String(formData.get('email') ?? '').trim();
     const password = String(formData.get('password') ?? '');
     const confirmPassword = String(formData.get('confirmPassword') ?? '');
 
+    if (fullName === '') {
+      setError('Enter your full name.');
+      return;
+    }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
+    if (password.length < 8) {
+      setError('Use at least 8 characters for the password.');
+      return;
+    }
 
+    setEmail(nextEmail);
     setError(null);
     setPending(true);
     try {
-      const result = await signUp(email, password, fullName);
+      const result = await signUp(nextEmail, password, fullName);
       if (result.needsEmailConfirmation) {
         setConfirmationSent(true);
       } else {
         navigate('/', { replace: true });
       }
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : GENERIC_SIGNUP_ERROR);
+      setError(authErrorMessage(err));
     } finally {
       setPending(false);
+    }
+  }
+
+  async function handleResend() {
+    setResending(true);
+    setResendStatus(null);
+    try {
+      await resendConfirmation(email);
+      setResendStatus('Confirmation email requested. Check your inbox and spam folder.');
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setResending(false);
     }
   }
 
@@ -55,11 +79,27 @@ export function SignupPage() {
       {confirmationSent ? (
         <div className="flex flex-col gap-4">
           <p role="status" className="text-sm">
-            Check your email to confirm your account, then sign in.
+            Check <span className="font-medium">{email}</span> to confirm your account, then sign in. Check the spam
+            folder if it does not arrive within a few minutes.
           </p>
-          <Link to="/login" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
-            Go to sign in
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" variant="outline" onClick={handleResend} disabled={resending}>
+              {resending ? 'Sending…' : 'Resend confirmation'}
+            </Button>
+            <Link to="/login" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
+              Go to sign in
+            </Link>
+          </div>
+          {resendStatus ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {resendStatus}
+            </p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
         </div>
       ) : (
         <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
@@ -79,6 +119,8 @@ export function SignupPage() {
               type="email"
               autoComplete="email"
               required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
               className={inputClass}
             />
           </div>
@@ -119,7 +161,7 @@ export function SignupPage() {
             </p>
           ) : null}
           <Button type="submit" className="w-full" disabled={pending}>
-            Create account
+            {pending ? 'Creating account…' : 'Create account'}
           </Button>
         </form>
       )}
@@ -131,4 +173,3 @@ export function SignupPage() {
     </AuthLayout>
   );
 }
-

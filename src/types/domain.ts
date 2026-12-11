@@ -13,6 +13,12 @@ export type PaymentMethod = 'bank_transfer' | 'cash' | 'card' | 'cheque' | 'othe
 
 export type ExpensePaymentMethod = PaymentMethod | 'upi';
 
+export type CustomerRegistrationType = 'unregistered' | 'regular' | 'composition' | 'sez' | 'overseas';
+
+export type CreditNoteStatus = 'issued' | 'void';
+
+export type InvoiceAuditAction = 'created' | 'updated' | 'status_changed' | 'voided' | 'deleted';
+
 export interface Profile {
   id: string;
   business_name: string;
@@ -30,6 +36,12 @@ export interface Profile {
   starting_cash_balance: number;
   starting_cash_date: string;
   default_payment_terms_days: number;
+  invoice_prefix: string;
+  invoice_start_number: number;
+  round_invoice_totals: boolean;
+  bank_details: string | null;
+  upi_id: string | null;
+  invoice_terms: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -41,6 +53,8 @@ export interface Customer {
   email: string | null;
   phone: string | null;
   billing_address: string | null;
+  shipping_address: string | null;
+  registration_type: CustomerRegistrationType;
   tax_number: string | null;
   gstin: string | null;
   state_code: string | null;
@@ -55,8 +69,10 @@ export interface Invoice {
   user_id: string;
   customer_id: string;
   invoice_number: string;
+  invoice_series: string;
   status: InvoiceStatus;
   supply_type: SupplyType;
+  place_of_supply: string | null;
   issue_date: string;
   due_date: string;
   subtotal: number;
@@ -65,8 +81,10 @@ export interface Invoice {
   sgst_amount: number;
   igst_amount: number;
   gst_amount: number;
+  round_off: number;
   total_amount: number;
   amount_paid: number;
+  credited_amount: number;
   balance_due: number;
   notes: string | null;
   sent_at: string | null;
@@ -81,6 +99,7 @@ export interface InvoiceItem {
   position: number;
   description: string;
   hsn_sac: string | null;
+  unit: string;
   quantity: number;
   unit_price: number;
   discount_percent: number;
@@ -104,6 +123,7 @@ export interface Payment {
   method: PaymentMethod | null;
   reference: string | null;
   notes: string | null;
+  idempotency_key: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -127,6 +147,36 @@ export interface Expense {
   updated_at: string;
 }
 
+export interface CreditNote {
+  id: string;
+  user_id: string;
+  invoice_id: string;
+  credit_number: string;
+  status: CreditNoteStatus;
+  issue_date: string;
+  reason: string;
+  taxable_value: number;
+  gst_rate: number;
+  cgst_amount: number;
+  sgst_amount: number;
+  igst_amount: number;
+  gst_amount: number;
+  total_amount: number;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InvoiceAuditEntry {
+  id: number;
+  user_id: string;
+  invoice_id: string;
+  action: InvoiceAuditAction;
+  changed_at: string;
+  changed_by: string | null;
+  snapshot: Record<string, unknown>;
+}
+
 export interface InvoiceWithCustomer extends Invoice {
   customer: Pick<Customer, 'id' | 'name' | 'gstin' | 'state_code'> | null;
 }
@@ -135,4 +185,5 @@ export interface InvoiceDetail extends Invoice {
   customer: Customer | null;
   items: InvoiceItem[];
   payments: Payment[];
+  credit_notes: CreditNote[];
 }

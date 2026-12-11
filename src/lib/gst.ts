@@ -1,5 +1,5 @@
 import type { SupplyType } from '@/types/domain';
-import { fromPaise, toPaise } from '@/lib/money';
+import { fromPaise, round2, toPaise } from '@/lib/money';
 
 export interface LineInput {
   quantity: number;
@@ -26,11 +26,30 @@ export interface InvoiceTotals {
   sgst_amount: number;
   igst_amount: number;
   gst_amount: number;
+  round_off: number;
   total_amount: number;
 }
 
 /** Standard GST slabs offered in the UI. */
-export const GST_RATE_OPTIONS: readonly number[] = [0, 5, 12, 18, 28];
+export const GST_RATE_OPTIONS: readonly number[] = [0, 0.25, 3, 5, 12, 18, 28];
+
+/** Common units used on Indian invoices. Free text is also allowed by the form. */
+export const UNIT_OPTIONS: readonly string[] = [
+  'NOS',
+  'PCS',
+  'SET',
+  'HRS',
+  'KGS',
+  'GMS',
+  'MTR',
+  'SQM',
+  'LTR',
+  'BOX',
+  'BAG',
+  'DAY',
+  'MONTH',
+  'SERVICE',
+];
 
 function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
@@ -46,6 +65,7 @@ function isBlank(s: string | null): boolean {
  * Rounding rule: every derived amount is rounded half-up (Math.round) to whole paise
  * within the line. Nothing is carried between lines. Tax on intra-state supply is split
  * into CGST = floor(tax / 2) and SGST = the remainder, so SGST absorbs any odd paisa.
+ * The same rules are enforced again in PostgreSQL by pulse_calc_invoice_item().
  */
 export function calculateLine(line: LineInput, supplyType: SupplyType): LineResult {
   const qtyMilli = Math.round(line.quantity * 1000);
@@ -81,10 +101,20 @@ export function calculateLine(line: LineInput, supplyType: SupplyType): LineResu
   };
 }
 
-/** Calculate every line, then invoice totals as integer-paise sums of the line results. */
+/** Round the exact invoice total to the nearest rupee (or leave it to paise). */
+export function roundOffFor(exactTotal: number, enabled: boolean): number {
+  if (!enabled) return 0;
+  return round2(Math.round(exactTotal) - exactTotal);
+}
+
+/**
+ * Calculate every line, then invoice totals as integer-paise sums of the line results.
+ * Rounding to the nearest rupee is optional and is applied only to the grand total.
+ */
 export function calculateInvoice(
   lines: LineInput[],
   supplyType: SupplyType,
+  roundTotals = false,
 ): { lines: LineResult[]; totals: InvoiceTotals } {
   const results = lines.map((line) => calculateLine(line, supplyType));
 
@@ -101,6 +131,8 @@ export function calculateInvoice(
     igstPaise += toPaise(r.igst_amount);
   }
   const gstPaise = cgstPaise + sgstPaise + igstPaise;
+  const exactPaise = subtotalPaise + gstPaise;
+  const roundOff = roundOffFor(fromPaise(exactPaise), roundTotals);
 
   return {
     lines: results,
@@ -111,7 +143,8 @@ export function calculateInvoice(
       sgst_amount: fromPaise(sgstPaise),
       igst_amount: fromPaise(igstPaise),
       gst_amount: fromPaise(gstPaise),
-      total_amount: fromPaise(subtotalPaise + gstPaise),
+      round_off: roundOff,
+      total_amount: fromPaise(exactPaise) + roundOff,
     },
   };
 }
@@ -119,7 +152,7 @@ export function calculateInvoice(
 /** Intra-state only when both state codes are present and equal; otherwise inter-state. */
 export function supplyTypeFor(sellerStateCode: string | null, buyerStateCode: string | null): SupplyType {
   if (isBlank(sellerStateCode) || isBlank(buyerStateCode)) return 'inter';
-  return sellerStateCode === buyerStateCode ? 'intra' : 'inter';
+  return (sellerStateCode ?? '').trim() === (buyerStateCode ?? '').trim() ? 'intra' : 'inter';
 }
 
 /** True when the supply type cannot be determined because a state code is missing. */
@@ -127,11 +160,12 @@ export function isSupplyTypeAmbiguous(seller: string | null, buyer: string | nul
   return isBlank(seller) || isBlank(buyer);
 }
 
-/** Next invoice number: prefix + (highest existing integer suffix + 1), zero-padded to 4 digits. */
-export function nextInvoiceNumber(existing: string[], prefix = 'INV-'): string {
+/** Next invoice number: prefix + max(highest existing suffix, start - 1) + 1, padded to 4 digits. */
+export function nextInvoiceNumber(existing: string[], prefix = 'INV-', startNumber = 1): string {
   const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^${escaped}(\\d+)$`);
-  let max = 0;
+  // Match case-insensitively because the database unique index is case-insensitive.
+  const re = new RegExp(`^${escaped}(\\d+)$`, 'i');
+  let max = Math.max(0, Math.floor(startNumber) - 1);
   for (const num of existing) {
     const match = re.exec(num);
     if (match?.[1] !== undefined) {

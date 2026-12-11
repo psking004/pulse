@@ -1,18 +1,20 @@
 // Text generation only. Performs no database writes and no payment actions.
+// GEMINI_API_KEY is a server-side secret. It must never be exposed as VITE_*.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': Deno.env.get('APP_ORIGIN') ?? '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Cache-Control': 'no-store',
 };
 
 const TONES = ['polite', 'professional', 'firm'] as const;
 type Tone = (typeof TONES)[number];
 
 const TONE_GUIDANCE: Record<Tone, string> = {
-  polite: 'warm and gentle',
-  professional: 'neutral and businesslike',
+  polite: 'warm, courteous and gentle',
+  professional: 'neutral, concise and businesslike',
   firm: 'direct, asks for payment by a clear date, still respectful',
 };
 
@@ -36,7 +38,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 200, headers: corsHeaders });
   }
-
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed.' }, 405);
   }
@@ -44,8 +45,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const apiKey = Deno.env.get('GEMINI_API_KEY');
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
+  const model = Deno.env.get('GEMINI_MODEL') ?? 'gemini-2.5-flash';
   if (!apiKey || !supabaseUrl || !supabaseAnonKey) {
-    return jsonResponse({ error: 'Reminder service is not configured.' }, 500);
+    return jsonResponse({ error: 'Reminder service is not configured. Set the GEMINI_API_KEY secret.' }, 503);
   }
 
   const authHeader = req.headers.get('Authorization');
@@ -73,8 +75,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
   const tone = body.tone as Tone;
 
-  const { data: userData } = await supabase.auth.getUser();
-  if (!userData?.user) {
+  const { data: userData, error: authError } = await supabase.auth.getUser();
+  if (authError || !userData?.user) {
     return jsonResponse({ error: 'Sign in to generate reminders.' }, 401);
   }
 
@@ -100,24 +102,28 @@ Deno.serve(async (req: Request): Promise<Response> => {
     .single();
 
   const customerRow = Array.isArray(invoice.customer) ? invoice.customer[0] : invoice.customer;
-  const customerName: string = customerRow?.name ?? '';
-  const businessName: string = profile?.business_name ?? '';
-  const contactName: string = profile?.contact_name ?? '';
-  const currency: string = profile?.currency ?? '';
-  const balanceText = `${balanceDue.toFixed(2)} ${currency}`.trim();
+  const customerName: string = customerRow?.name?.trim() ?? '';
+  const businessName: string = profile?.business_name?.trim() ?? '';
+  const contactName: string = profile?.contact_name?.trim() ?? '';
+  const currency: string = profile?.currency?.trim() ?? 'INR';
+  if (!customerName || !businessName || !invoice.invoice_number) {
+    return jsonResponse({ error: 'Add the customer name and business name before generating a reminder.' }, 422);
+  }
+
+  const balanceText = `${balanceDue.toFixed(2)} ${currency}`;
   const daysOverdue = daysBetweenUtc(invoice.due_date);
 
   const prompt = [
     'Write a short payment reminder email for an unpaid invoice.',
     `Tone: ${TONE_GUIDANCE[tone]}.`,
     'Use ONLY the facts listed below. Do not invent dates, bank details, penalties or legal claims.',
-    'Mention only the balance given. Keep the email under 150 words.',
+    'Mention only the balance given. Keep the email under 150 words and sign off with the contact name.',
     'Return ONLY JSON of the shape {"subject": string, "body": string}.',
     '',
     'Facts:',
     `- Customer name: ${customerName}`,
     `- Business name: ${businessName}`,
-    `- Contact name: ${contactName}`,
+    `- Contact name: ${contactName || businessName}`,
     `- Invoice number: ${invoice.invoice_number}`,
     `- Balance due: ${balanceText}`,
     `- Due date: ${invoice.due_date}`,
@@ -127,16 +133,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
   let response: Response;
   try {
     response = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
+        signal: AbortSignal.timeout(20_000),
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.6 },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.6,
+            maxOutputTokens: 700,
+          },
         }),
       },
     );
@@ -147,7 +158,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (response.status === 429) {
     return jsonResponse({ error: 'Too many reminder requests. Wait a minute and try again.' }, 429);
   }
+  if (response.status === 401 || response.status === 403) {
+    console.error('Gemini rejected the API key', { status: response.status });
+    return jsonResponse({ error: 'Reminder service credentials are invalid. Contact the administrator.' }, 503);
+  }
   if (!response.ok) {
+    console.error('Gemini request failed', { status: response.status });
     return jsonResponse({ error: 'The reminder could not be generated. Try again.' }, 502);
   }
 
@@ -172,11 +188,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return invalidOutput();
   }
 
-  if (
-    !parsed ||
-    typeof parsed.subject !== 'string' ||
-    typeof parsed.body !== 'string'
-  ) {
+  if (!parsed || typeof parsed.subject !== 'string' || typeof parsed.body !== 'string') {
     return invalidOutput();
   }
 

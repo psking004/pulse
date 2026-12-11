@@ -1,4 +1,4 @@
-import { requireClient } from '@/services/client';
+import { edgeFunctionError, requireClient } from '@/services/client';
 
 export type ReminderTone = 'polite' | 'professional' | 'firm';
 
@@ -13,7 +13,12 @@ export async function generateReminder(invoiceId: string, tone: ReminderTone): P
     body: { invoice_id: invoiceId, tone },
   });
   if (error) {
-    throw new Error('Reminder generation is not available. Check that the Edge Function is deployed.');
+    throw new Error(
+      await edgeFunctionError(
+        error,
+        'Reminder generation is not available. Check that the Edge Function is deployed.',
+      ),
+    );
   }
   const result: unknown = data;
   if (typeof result !== 'object' || result === null) {

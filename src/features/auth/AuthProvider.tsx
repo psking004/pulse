@@ -9,6 +9,9 @@ export interface AuthContextValue {
   signUp: (email: string, password: string, fullName: string) => Promise<{ needsEmailConfirmation: boolean }>;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
+  resendConfirmation: (email: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  updatePassword: (password: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -18,6 +21,10 @@ function requireClient() {
     throw new Error('Supabase is not configured');
   }
   return supabase;
+}
+
+function siteUrl(): string {
+  return window.location.origin;
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -32,23 +39,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let active = true;
 
+    // Subscribe first so a sign-in that completes while getSession() is in flight
+    // is not lost. Loading resolves once the initial session has been read.
+    const { data } = client.auth.onAuthStateChange((event, nextSession) => {
+      if (!active) return;
+      setSession(nextSession);
+      setLoading(false);
+      if (event === 'SIGNED_OUT') {
+        setSession(null);
+      }
+    });
+
     client.auth
       .getSession()
-      .then(({ data }) => {
-        if (active) {
-          setSession(data.session);
-          setLoading(false);
-        }
+      .then(({ data: current }) => {
+        if (!active) return;
+        setSession((previous) => previous ?? current.session);
       })
       .catch(() => {
-        if (active) {
-          setLoading(false);
-        }
+        // Keep the user signed out; the login screen will show the real error.
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
-
-    const { data } = client.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-    });
 
     return () => {
       active = false;
@@ -59,33 +72,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = useCallback(async (email: string, password: string, fullName: string) => {
     const client = requireClient();
     const { data, error } = await client.auth.signUp({
-      email,
+      email: email.trim(),
       password,
       options: {
-        data: { full_name: fullName },
-        emailRedirectTo: window.location.origin + '/',
+        data: { full_name: fullName.trim() },
+        emailRedirectTo: `${siteUrl()}/`,
       },
     });
-    if (error) {
-      throw error;
-    }
+    if (error) throw error;
     return { needsEmailConfirmation: data.session === null };
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
     const client = requireClient();
-    const { error } = await client.auth.signInWithPassword({ email, password });
-    if (error) {
-      throw error;
-    }
+    const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) throw error;
   }, []);
 
   const signOut = useCallback(async () => {
     const client = requireClient();
     const { error } = await client.auth.signOut();
-    if (error) {
-      throw error;
-    }
+    if (error) throw error;
+  }, []);
+
+  const resendConfirmation = useCallback(async (email: string) => {
+    const client = requireClient();
+    const { error } = await client.auth.resend({
+      type: 'signup',
+      email: email.trim(),
+      options: { emailRedirectTo: `${siteUrl()}/` },
+    });
+    if (error) throw error;
+  }, []);
+
+  const requestPasswordReset = useCallback(async (email: string) => {
+    const client = requireClient();
+    const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${siteUrl()}/reset-password`,
+    });
+    if (error) throw error;
+  }, []);
+
+  const updatePassword = useCallback(async (password: string) => {
+    const client = requireClient();
+    const { error } = await client.auth.updateUser({ password });
+    if (error) throw error;
   }, []);
 
   const value = useMemo<AuthContextValue>(
@@ -96,8 +127,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signUp,
       signIn,
       signOut,
+      resendConfirmation,
+      requestPasswordReset,
+      updatePassword,
     }),
-    [session, loading, signUp, signIn, signOut],
+    [session, loading, signUp, signIn, signOut, resendConfirmation, requestPasswordReset, updatePassword],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -110,4 +144,3 @@ export function useAuth(): AuthContextValue {
   }
   return context;
 }
-

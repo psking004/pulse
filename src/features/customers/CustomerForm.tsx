@@ -1,9 +1,10 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { INDIAN_STATES } from '@/lib/indianStates';
+import { stateCodeFromGstin, validateGstin } from '@/lib/gstin';
 import { createCustomer, updateCustomer } from '@/services/customers';
 import type { CustomerInput } from '@/services/customers';
-import type { Customer } from '@/types/domain';
+import type { Customer, CustomerRegistrationType } from '@/types/domain';
 
 interface CustomerFormProps {
   initial?: Customer | null;
@@ -16,6 +17,8 @@ interface FormValues {
   email: string;
   phone: string;
   billingAddress: string;
+  shippingAddress: string;
+  registrationType: CustomerRegistrationType;
   gstin: string;
   stateCode: string;
   paymentTerms: string;
@@ -23,8 +26,15 @@ interface FormValues {
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const GSTIN_PATTERN = /^[0-9A-Z]{15}$/;
 const INTEGER_PATTERN = /^\d+$/;
+
+const REGISTRATION_TYPES: { value: CustomerRegistrationType; label: string }[] = [
+  { value: 'unregistered', label: 'Unregistered' },
+  { value: 'regular', label: 'Registered business' },
+  { value: 'composition', label: 'Composition scheme' },
+  { value: 'sez', label: 'SEZ' },
+  { value: 'overseas', label: 'Overseas' },
+];
 
 const inputClass =
   'h-9 w-full rounded-md border border-input bg-card px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
@@ -38,6 +48,8 @@ function valuesFrom(customer: Customer | null | undefined): FormValues {
     email: customer?.email ?? '',
     phone: customer?.phone ?? '',
     billingAddress: customer?.billing_address ?? '',
+    shippingAddress: customer?.shipping_address ?? '',
+    registrationType: customer?.registration_type ?? 'unregistered',
     gstin: customer?.gstin ?? '',
     stateCode: customer?.state_code ?? '',
     paymentTerms: terms == null ? '' : String(terms),
@@ -54,9 +66,10 @@ function validate(values: FormValues): string | null {
   if (values.name.trim() === '') return 'Name is required.';
   const email = values.email.trim();
   if (email !== '' && !EMAIL_PATTERN.test(email)) return 'Enter a valid email address.';
-  const gstin = values.gstin.trim().toUpperCase();
-  if (gstin !== '' && !GSTIN_PATTERN.test(gstin)) {
-    return 'GSTIN must be exactly 15 letters or digits.';
+  const gstinError = validateGstin(values.gstin);
+  if (gstinError) return gstinError;
+  if (values.gstin.trim() !== '' && values.stateCode === '') {
+    return 'Choose the customer state, or enter a GSTIN whose state code can be detected.';
   }
   const terms = values.paymentTerms.trim();
   if (terms !== '' && !INTEGER_PATTERN.test(terms)) {
@@ -72,6 +85,8 @@ function buildPayload(values: FormValues, taxNumber: string | null): CustomerInp
     email: optionalText(values.email),
     phone: optionalText(values.phone),
     billing_address: optionalText(values.billingAddress),
+    shipping_address: optionalText(values.shippingAddress),
+    registration_type: values.registrationType,
     // No form field for tax_number; keep whatever the record already holds.
     tax_number: taxNumber,
     gstin: optionalText(values.gstin.toUpperCase()),
@@ -179,6 +194,16 @@ export function CustomerForm({ initial, onSaved, onCancel }: CustomerFormProps) 
               className={textareaClass}
             />
           </Field>
+
+          <Field id={`${idPrefix}-shipping`} label="Shipping address (optional)" className="sm:col-span-2">
+            <textarea
+              id={`${idPrefix}-shipping`}
+              rows={2}
+              value={values.shippingAddress}
+              onChange={(e) => update('shippingAddress', e.target.value)}
+              className={textareaClass}
+            />
+          </Field>
         </div>
       </section>
 
@@ -198,9 +223,36 @@ export function CustomerForm({ initial, onSaved, onCancel }: CustomerFormProps) 
               autoCapitalize="characters"
               spellCheck={false}
               value={values.gstin}
-              onChange={(e) => update('gstin', e.target.value.toUpperCase())}
+              onChange={(e) => {
+                const next = e.target.value.toUpperCase();
+                const detectedState = stateCodeFromGstin(next);
+                setValues((prev) => ({
+                  ...prev,
+                  gstin: next,
+                  stateCode: detectedState ?? prev.stateCode,
+                }));
+              }}
               className={`${inputClass} font-mono uppercase`}
+              aria-describedby={`${idPrefix}-gstin-help`}
             />
+            <p id={`${idPrefix}-gstin-help`} className="text-xs text-muted-foreground">
+              Optional. The last character is a checksum, so typos are rejected.
+            </p>
+          </Field>
+
+          <Field id={`${idPrefix}-registration`} label="Registration type">
+            <select
+              id={`${idPrefix}-registration`}
+              value={values.registrationType}
+              onChange={(e) => update('registrationType', e.target.value as CustomerRegistrationType)}
+              className={inputClass}
+            >
+              {REGISTRATION_TYPES.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
           </Field>
 
           <Field id={`${idPrefix}-state`} label="State">
