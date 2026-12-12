@@ -55,6 +55,14 @@ for (const file of [
 }
 await run('v3 re-run', await readFile('supabase/migrations/20250301000000_pulse_v3_completion.sql', 'utf8'));
 
+// Supabase Auth deletes auth.users as supabase_auth_admin, not as the table
+// owner. Let the test assume that role so the cleanup trigger is exercised the
+// same way it is in production.
+await db.exec(`
+  grant usage on schema auth to supabase_auth_admin;
+  grant all on auth.users to supabase_auth_admin;
+`);
+
 const USER = '11111111-1111-1111-1111-111111111111';
 const CUSTOMER = '22222222-2222-2222-2222-222222222222';
 
@@ -295,17 +303,65 @@ const deletedExpense = await db.query(
 check('expense delete', deletedExpense.rows[0].count, 0);
 
 const DELETE_USER = '33333333-3333-3333-3333-333333333333';
+const DELETE_CUSTOMER = '44444444-4444-4444-4444-444444444444';
+const DELETE_INVOICE = '55555555-5555-5555-5555-555555555555';
+const DELETE_PAYMENT = '66666666-6666-6666-6666-666666666666';
 await db.query('insert into auth.users (id, email) values ($1, $2)', [DELETE_USER, 'delete@example.com']);
 await db.query(
-  `insert into public.customers (user_id, name) values ($1, 'Delete Me')`,
+  `insert into public.customers (id, user_id, name) values ($1, $2, 'Delete Me')`,
+  [DELETE_CUSTOMER, DELETE_USER],
+);
+await db.query(
+  `insert into public.invoices
+     (id, user_id, customer_id, invoice_number, status, supply_type, place_of_supply, issue_date, due_date)
+   values ($1, $2, $3, 'DEL-0001', 'sent', 'intra', '27', '2026-04-01', '2026-04-15')`,
+  [DELETE_INVOICE, DELETE_USER, DELETE_CUSTOMER],
+);
+await db.query(
+  `insert into public.invoice_items (user_id, invoice_id, position, description, quantity, unit_price)
+   values ($1, $2, 0, 'Deletion test', 1, 100)`,
+  [DELETE_USER, DELETE_INVOICE],
+);
+await db.query(
+  `insert into public.payments (id, user_id, invoice_id, amount, paid_on, method)
+   values ($1, $2, $3, 50, '2026-04-10', 'cash')`,
+  [DELETE_PAYMENT, DELETE_USER, DELETE_INVOICE],
+);
+const beforeDelete = await db.query(
+  `select
+     (select count(*)::int from public.profiles where id = $1) as profiles,
+     (select count(*)::int from public.customers where user_id = $1) as customers,
+     (select count(*)::int from public.invoices where user_id = $1) as invoices,
+     (select count(*)::int from public.invoice_items where user_id = $1) as items,
+     (select count(*)::int from public.payments where user_id = $1) as payments`,
   [DELETE_USER],
 );
-await db.query('delete from auth.users where id = $1', [DELETE_USER]);
+check('auth-admin deletion fixture created', beforeDelete.rows[0], {
+  profiles: 1,
+  customers: 1,
+  invoices: 1,
+  items: 1,
+  payments: 1,
+});
+
+await db.exec('set role supabase_auth_admin;');
+let deleteError = null;
+try {
+  await db.query('delete from auth.users where id = $1', [DELETE_USER]);
+} catch (error) {
+  deleteError = error;
+} finally {
+  await db.exec('reset role;');
+}
+check('auth-admin deletion succeeds', deleteError ? deleteError.message : null, null);
+
 const leftovers = await db.query(
   `select
      (select count(*)::int from public.profiles where id = $1) as profiles,
      (select count(*)::int from public.customers where user_id = $1) as customers,
      (select count(*)::int from public.invoices where user_id = $1) as invoices,
+     (select count(*)::int from public.invoice_items where user_id = $1) as items,
+     (select count(*)::int from public.payments where user_id = $1) as payments,
      (select count(*)::int from public.invoice_audit_log where user_id = $1) as audit`,
   [DELETE_USER],
 );
@@ -313,6 +369,8 @@ check('user deletion removes all business rows', leftovers.rows[0], {
   profiles: 0,
   customers: 0,
   invoices: 0,
+  items: 0,
+  payments: 0,
   audit: 0,
 });
 
